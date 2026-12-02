@@ -10,6 +10,7 @@ This repository is public because a reusable workflow can only be called from an
 |---|---|---|
 | `firmware-ci.yml` | push, pull request | host tests (`pio test -e native`), build of each environment |
 | `firmware-release.yml` | tag `vX.Y.Z` or `vX.Y.Z-rcN` | build, checks, manifests completed, Sigstore keyless signature, GitHub release (pre-release for `-rcN`) |
+| `manufacturing-pack.yml` | tag of a hardware repo, pull request | manufacturing pack of a hardware revision: checks, zip and manifest, release in `<repo>-releases` (nothing published without `release-repo`) |
 
 ### In a firmware repo
 
@@ -80,6 +81,27 @@ Tests: `python -m unittest discover -s tests`.
 ## Signature
 
 Each manifest is signed with Sigstore keyless signing: the certificate names this workflow (`…/firmware-release.yml@refs/tags/v1`) and the source repository and tag. The bundle `<manifest>.sigstore.json` is attached to the release. The Ghost provisioning tool verifies it before any flash. The public Sigstore log records the repository name, tag, commit and time of each release; never the code or the images.
+
+## Manufacturing packs (`scripts/ghost_pack.py`)
+
+A hardware repo has `pack/pack.json` (`ghost-pack-source/1`: product, hardware revision, files by section: `bom`, `procedure`, `drawings`, `enclosure`, `label`) and `compatibility.json` (`ghost-compatibility/1`, read by the manufacturing app). The release holds one zip, its manifest `ghost-manufacturing-pack/1` (SHA-256 of every file) and `compatibility.json`.
+
+- Only documents, pictures, BOMs and enclosure prints: design sources and fabrication files are refused.
+- A full release has every section, the procedure in English, French and Arabic, and an approved part on every BOM line. A `-rcN` lists what is missing.
+- Packs are not signed yet (no Sigstore bundle).
+
+```yaml
+jobs:
+  pack:
+    permissions:
+      contents: read
+    uses: Ghost-Eco-System/ghost-workflows/.github/workflows/manufacturing-pack.yml@v1
+    with:
+      release-repo: ${{ github.ref_type == 'tag' && format('{0}-releases', github.repository) || '' }}
+      release-app-id: ${{ vars.GHOST_RELEASES_APP_ID }}
+    secrets:
+      GHOST_RELEASES_PRIVATE_KEY: ${{ secrets.GHOST_RELEASES_PRIVATE_KEY }}
+```
 
 ## Versions
 
