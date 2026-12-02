@@ -1,0 +1,93 @@
+# Manufacturing pack of a Ghost hardware repository (readiness program W5), called on a tag
+# vX.Y.Z or vX.Y.Z-rcN: checks, builds the pack (scripts/ghost_pack.py) and publishes it to
+# `<caller>-releases` with a one-hour token of the releases App limited to that repository.
+# Without `release-repo` (pull request, push) the pack is only built and checked.
+name: Manufacturing pack
+
+on:
+  workflow_call:
+    inputs:
+      tools-ref:
+        description: Ref of ghost-workflows that provides the script (the same as the workflow)
+        type: string
+        default: v1
+      release-repo:
+        description: Publish here; it MUST be `<caller>-releases` of the same owner. Empty = build and check only
+        type: string
+        default: ''
+      release-app-id:
+        description: App ID of the App allowed to write releases to `release-repo` (vars.GHOST_RELEASES_APP_ID)
+        type: string
+        default: ''
+    secrets:
+      GHOST_RELEASES_PRIVATE_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Release repository is <caller>-releases of the same owner
+        if: inputs.release-repo != ''
+        env:
+          TARGET: ${{ inputs.release-repo }}
+        run: |
+          if [ "${TARGET,,}" != "${GITHUB_REPOSITORY,,}-releases" ]; then
+            echo "::error::release-repo must be ${GITHUB_REPOSITORY}-releases, not ${TARGET}"; exit 1
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          lfs: true
+
+      - uses: actions/checkout@v5
+        with:
+          repository: Ghost-Eco-System/ghost-workflows
+          ref: ${{ inputs.tools-ref }}
+          path: .ghost-workflows
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build the pack
+        id: pack
+        env:
+          # A build outside a tag is checked as a release candidate.
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-rc0' }}
+        run: >
+          python .ghost-workflows/scripts/ghost_pack.py --out dist
+          --repo "$GITHUB_REPOSITORY" --tag "$TAG" --commit "$GITHUB_SHA"
+          --github-output "$GITHUB_OUTPUT"
+
+      - name: Token to write the release repository (one hour, that repository only)
+        if: inputs.release-repo != '' && github.ref_type == 'tag'
+        id: publisher
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ inputs.release-app-id }}
+          private-key: ${{ secrets.GHOST_RELEASES_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}-releases
+
+      - name: GitHub release in the release repository
+        if: inputs.release-repo != '' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ steps.publisher.outputs.token }}
+          TARGET: ${{ inputs.release-repo }}
+          FILES: ${{ steps.pack.outputs.files }}
+          PRERELEASE: ${{ steps.pack.outputs.prerelease }}
+        run: |
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" $FILES \
+            --repo "$TARGET" --title "$GITHUB_REF_NAME" \
+            --notes "Manufacturing pack built from ${GITHUB_REPOSITORY}@${GITHUB_SHA}. Manifest ghost-manufacturing-pack/1; compatibility.json is the matrix the manufacturing app checks." \
+            "${flags[@]}"
